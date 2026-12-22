@@ -1,19 +1,23 @@
 (function () {
+  const SITE_URL = 'https://' + 'mangalib.org';
+  const API_PRIMARY = 'https://' + 'api.cdnlibs.org/api';
+  const API_BACKUP = 'https://' + 'api2.mangalib.me/api';
+
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.2',
+    version: '0.0.3',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'doujin',
     color: '#E65100',
-    icon: 'https://mangalib.me',
-    description: 'Каталог манги с mangalib.me',
-    homepage: 'https://mangalib.me',
-    domains: ['mangalib.me', 'api.cdnlibs.org', 'cover.imglib.info', 'img3.mixlib.me', 'img2.mixlib.me'],
+    icon: SITE_URL + '/favicon.ico',
+    description: 'Каталог манги с MangaLib',
+    homepage: SITE_URL,
+    domains: ['mangalib.org', 'mangalib.me', 'api.cdnlibs.org', 'api2.mangalib.me', 'cover.imglib.info', 'img3.mixlib.me', 'img2.mixlib.me'],
     language: 'ru',
     imageHeaders: {
-      Referer: 'https://mangalib.me',
+      Referer: SITE_URL + '/',
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
     },
     defaultFeed: 'popular',
@@ -22,19 +26,21 @@
       { key: 'latest', label: 'Новинки' }
     ],
 
-    apiBase: 'https://cdnlibs.org',
-
-    async fetchJson(url) {
-      const text = await this.http.text(url, {
-        headers: {
-          Accept: 'application/json',
-          Origin: 'https://mangalib.me',
-          Referer: 'https://mangalib.me',
-          'Site-Id': '1',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-        }
-      });
-      return JSON.parse(text);
+    async fetchJson(path) {
+      const headers = {
+        Accept: 'application/json',
+        Origin: SITE_URL,
+        Referer: SITE_URL + '/',
+        'Site-Id': '1',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      };
+      try {
+        const text = await this.http.text(API_PRIMARY + path, { headers });
+        return JSON.parse(text);
+      } catch (e) {
+        const text = await this.http.text(API_BACKUP + path, { headers });
+        return JSON.parse(text);
+      }
     },
 
     mapItems(list) {
@@ -42,7 +48,7 @@
         id: String(item.slug_url || item.id),
         title: item.rus_name || item.eng_name || item.name || 'Без названия',
         cover: item.cover?.default || item.cover?.thumbnail || '',
-        url: `${this.homepage}/ru/manga/${item.slug_url || item.id}`,
+        url: `${SITE_URL}/ru/manga/${item.slug_url || item.id}`,
         language: 'ru'
       }));
     },
@@ -50,7 +56,7 @@
     async feed(key, req) {
       const page = Math.max(1, Number(req.page) || 1);
       const sort = key === 'latest' ? 'created_at' : 'views';
-      const json = await this.fetchJson(`${this.apiBase}/manga?page=${page}&sort_by=${sort}&site_id[]=1`);
+      const json = await this.fetchJson(`/manga?page=${page}&sort_by=${sort}&site_id[]=1`);
       const items = this.mapItems(json.data);
       const hasNext = Boolean(json.links?.next);
       return { items, page, hasNext };
@@ -61,7 +67,7 @@
       const keyword = String(req.keyword || '').trim();
       if (!keyword) return this.feed('popular', req);
 
-      const json = await this.fetchJson(`${this.apiBase}/manga?page=${page}&q=${encodeURIComponent(keyword)}&site_id[]=1`);
+      const json = await this.fetchJson(`/manga?page=${page}&q=${encodeURIComponent(keyword)}&site_id[]=1`);
       const items = this.mapItems(json.data);
       const hasNext = Boolean(json.links?.next);
       return { items, page, hasNext };
@@ -69,8 +75,8 @@
 
     async detail(id) {
       const [infoRes, chRes] = await Promise.all([
-        this.fetchJson(`${this.apiBase}/manga/${id}?fields[]=summary&fields[]=tags&fields[]=genres&fields[]=authors`),
-        this.fetchJson(`${this.apiBase}/manga/${id}/chapters`)
+        this.fetchJson(`/manga/${id}?fields[]=summary&fields[]=tags&fields[]=genres&fields[]=authors`),
+        this.fetchJson(`/manga/${id}/chapters`)
       ]);
 
       const data = infoRes.data || {};
@@ -91,7 +97,7 @@
         return {
           id: `${id}|${ch.volume || 1}|${ch.number}`,
           title: `${vol}${num}${name}`.trim() || 'Глава',
-          url: `${this.homepage}/ru/${id}/read/v${ch.volume || 1}/c${ch.number}`
+          url: `${SITE_URL}/ru/${id}/read/v${ch.volume || 1}/c${ch.number}`
         };
       });
 
@@ -99,7 +105,7 @@
         id: String(id),
         title,
         cover,
-        url: `${this.homepage}/ru/manga/${id}`,
+        url: `${SITE_URL}/ru/manga/${id}`,
         description,
         authors,
         language: 'ru',
@@ -111,13 +117,14 @@
     async chapter(id) {
       const [slug, volume, number] = String(id).split('|');
       const [constRes, chRes] = await Promise.all([
-        this.fetchJson(`${this.apiBase}/constants?fields[]=imageServers`),
-        this.fetchJson(`${this.apiBase}/manga/${slug}/chapter?number=${number}&volume=${volume}`)
+        this.fetchJson(`/constants?fields[]=imageServers`),
+        this.fetchJson(`/manga/${slug}/chapter?number=${number}&volume=${volume}`)
       ]);
 
       const servers = constRes.data?.imageServers || [];
       const mainServer = servers.find(s => s.id === 'main' && (s.site_ids || []).includes(1)) || servers[0];
-      const serverUrl = (mainServer?.url || 'https://mixlib.me').replace(/\/$/, '');
+      const fallbackServer = 'https://' + 'img3.mixlib.me';
+      const serverUrl = (mainServer?.url || fallbackServer).replace(/\/$/, '');
 
       const pages = (chRes.data?.pages || []).map(p => ({
         url: p.url.startsWith('http') ? p.url : `${serverUrl}${p.url}`
