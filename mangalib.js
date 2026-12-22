@@ -6,7 +6,7 @@
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.3',
+    version: '0.0.4',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'doujin',
@@ -74,12 +74,18 @@
     },
 
     async detail(id) {
-      const [infoRes, chRes] = await Promise.all([
-        this.fetchJson(`/manga/${id}?fields[]=summary&fields[]=tags&fields[]=genres&fields[]=authors`),
-        this.fetchJson(`/manga/${id}/chapters`)
-      ]);
+      const slug = encodeURIComponent(String(id));
+      let data = {};
+      try {
+        const infoRes = await this.fetchJson(`/manga/${slug}?fields[]=summary&fields[]=tags&fields[]=genres&fields[]=authors`);
+        data = infoRes.data || {};
+      } catch (e) {
+        const basicRes = await this.fetchJson(`/manga/${slug}`);
+        data = basicRes.data || {};
+      }
 
-      const data = infoRes.data || {};
+      const chRes = await this.fetchJson(`/manga/${slug}/chapters`);
+
       const title = data.rus_name || data.eng_name || data.name || String(id);
       const cover = data.cover?.default || data.cover?.thumbnail || '';
       const description = data.summary || '';
@@ -115,19 +121,22 @@
     },
 
     async chapter(id) {
-      const [slug, volume, number] = String(id).split('|');
-      const [constRes, chRes] = await Promise.all([
-        this.fetchJson(`/constants?fields[]=imageServers`),
-        this.fetchJson(`/manga/${slug}/chapter?number=${number}&volume=${volume}`)
-      ]);
+      const [rawSlug, volume, number] = String(id).split('|');
+      const slug = encodeURIComponent(rawSlug);
+      const chRes = await this.fetchJson(`/manga/${slug}/chapter?number=${number}&volume=${volume}`);
 
-      const servers = constRes.data?.imageServers || [];
-      const mainServer = servers.find(s => s.id === 'main' && (s.site_ids || []).includes(1)) || servers[0];
-      const fallbackServer = 'https://' + 'img3.mixlib.me';
-      const serverUrl = (mainServer?.url || fallbackServer).replace(/\/$/, '');
+      let serverUrl = 'https://' + 'img3.mixlib.me';
+      try {
+        const constRes = await this.fetchJson(`/constants?fields[]=imageServers`);
+        const servers = constRes.data?.imageServers || [];
+        const mainServer = servers.find(s => s.id === 'main' && (s.site_ids || []).includes(1)) || servers[0];
+        if (mainServer?.url) {
+          serverUrl = mainServer.url.replace(/\/$/, '');
+        }
+      } catch (e) {}
 
       const pages = (chRes.data?.pages || []).map(p => ({
-        url: p.url.startsWith('http') ? p.url : `${serverUrl}${p.url}`
+        url: p.url.startsWith('http') ? p.url : `${serverUrl}${p.url.startsWith('/') ? '' : '/'}${p.url}`
       }));
 
       return { pages };
