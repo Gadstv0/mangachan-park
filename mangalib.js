@@ -3,10 +3,26 @@
   const API_PRIMARY = 'https://' + 'api.cdnlibs.org/api';
   const API_BACKUP = 'https://' + 'api2.mangalib.me/api';
 
+  function extractText(val) {
+    if (!val) return '';
+    if (typeof val === 'string') return val;
+    if (Array.isArray(val)) return val.map(extractText).filter(Boolean).join('\n');
+    if (typeof val === 'object') {
+      if (typeof val.text === 'string') return val.text;
+      if (Array.isArray(val.content)) return val.content.map(extractText).filter(Boolean).join('\n');
+      try {
+        return JSON.stringify(val);
+      } catch (e) {
+        return '';
+      }
+    }
+    return String(val);
+  }
+
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.9',
+    version: '0.0.10',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'doujin',
@@ -21,7 +37,8 @@
       'api2.mangalib.me',
       'cover.imglib.info',
       'img3.mixlib.me',
-      'img2.mixlib.me'
+      'img2.mixlib.me',
+      'img4.mixlib.me'
     ],
     language: 'ru',
     imageHeaders: {
@@ -152,13 +169,17 @@
       const chapters = chaptersRaw.map((ch, i) => {
         const vol = ch.volume ?? ch.volume_number ?? 1;
         const num = ch.number ?? ch.chapter_number ?? (i + 1);
+        const branchId = ch.branch_id ?? ch.branches?.[0]?.id ?? '';
+        const chId = ch.id ?? '';
         const name = ch.name ? ` - ${ch.name}` : '';
         return {
-          id: `${slug}|${vol}|${num}|${ch.id ?? ''}`,
+          id: `${slug}|${vol}|${num}|${chId}|${branchId}`,
           title: `Том ${vol} Глава ${num}${name}`.trim(),
           url: `${SITE_URL}/ru/${slug}/read/v${vol}/c${num}`
         };
       });
+
+      const summaryText = extractText(infoData.summary);
 
       if (!infoData.name && !infoData.rus_name && !infoData.eng_name && !chapters.length) {
         return {
@@ -181,7 +202,7 @@
         subtitle: infoData.eng_name || '',
         cover: infoData.cover?.default || infoData.cover?.thumbnail || '',
         url: `${SITE_URL}/ru/manga/${slug}`,
-        description: (infoData.summary || '') + (debugErrors.length ? '\n\n[DEBUG]\n' + debugErrors.join('\n') : ''),
+        description: summaryText + (debugErrors.length ? '\n\n[DEBUG]\n' + debugErrors.join('\n') : ''),
         authors: [],
         language: 'ru',
         tags: [],
@@ -190,13 +211,29 @@
     },
 
     async chapter(id) {
-      const [slug, volume, number] = String(id).split('|');
+      const [slug, volume, number, chId, branchId] = String(id).split('|');
       if (!slug || !number) throw Park.error('PARSE', 'Некорректный ID главы');
 
-      const chRes = await this.apiGet(`/manga/${slug}/chapter`, {
-        number: String(number),
-        volume: String(volume || 1)
-      });
+      const paramVariants = [
+        branchId ? { number: String(number), volume: String(volume || 1), branch_id: String(branchId) } : null,
+        { number: String(number), volume: String(volume || 1) },
+        chId ? { chapter_id: String(chId) } : null
+      ].filter(Boolean);
+
+      let chRes = null;
+      const errors = [];
+      for (const params of paramVariants) {
+        try {
+          chRes = await this.apiGet(`/manga/${encodeURIComponent(slug)}/chapter`, params);
+          if (chRes?.data) break;
+        } catch (e) {
+          errors.push(e?.message || String(e));
+        }
+      }
+
+      if (!chRes?.data) {
+        throw Park.error('NETWORK', 'Не удалось загрузить главу: ' + (errors.join(' | ') || 'пустой ответ'));
+      }
 
       let serverUrl = 'https://' + 'img3.mixlib.me';
       try {
@@ -208,8 +245,9 @@
         }
       } catch (e) {}
 
-      const rawPages = chRes?.data?.pages || chRes?.data?.chapter?.pages || [];
-      const baseServer = (chRes?.data?.server || serverUrl).replace(/\/$/, '');
+      const d = chRes.data;
+      const rawPages = d.pages || d.chapter?.pages || [];
+      const baseServer = (d.server || d.attachments?.[0]?.url || serverUrl).replace(/\/$/, '');
 
       const pages = rawPages
         .map(p => {
@@ -221,7 +259,9 @@
         })
         .filter(Boolean);
 
-      if (!pages.length) throw Park.error('NOT_FOUND', 'В главе нет страниц');
+      if (!pages.length) {
+        throw Park.error('NOT_FOUND', 'В главе нет страниц (возможно, нужна авторизация или другой branch_id)');
+      }
       return { pages };
     }
   });
