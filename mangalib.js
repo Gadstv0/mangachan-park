@@ -32,7 +32,7 @@
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.11',
+    version: '0.0.12',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'doujin',
@@ -260,7 +260,9 @@
         ? d.pages
         : Array.isArray(d.chapter?.pages)
           ? d.chapter.pages
-          : [];
+          : Array.isArray(d.images)
+            ? d.images
+            : [];
 
       const baseServer = normalizeUrl(d.server || d.attachments?.[0]?.url || serverUrl, serverUrl);
 
@@ -283,7 +285,8 @@
         .filter(Boolean);
 
       if (!pages.length) {
-        throw Park.error('NOT_FOUND', 'В главе нет страниц');
+        const keys = d && typeof d === 'object' ? Object.keys(d).join(',') : typeof d;
+        throw Park.error('PARSE', `Empty pages (slug=${slug}, vol=${volume}, num=${number}, branch=${branchId || '-'}, keys=${keys})`);
       }
 
       return { pages };
