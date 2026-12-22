@@ -19,10 +19,20 @@
     return String(val);
   }
 
+  function normalizeUrl(raw, baseServer) {
+    if (!raw || typeof raw !== 'string') return '';
+    const s = raw.trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (s.startsWith('//')) return 'https:' + s;
+    const base = String(baseServer || 'https://img3.mixlib.me').replace(/\/+$/, '');
+    return `${base}/${s.replace(/^\/+/, '')}`;
+  }
+
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.10',
+    version: '0.0.11',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'doujin',
@@ -212,7 +222,7 @@
 
     async chapter(id) {
       const [slug, volume, number, chId, branchId] = String(id).split('|');
-      if (!slug || !number) throw Park.error('PARSE', 'Некорректный ID главы');
+      if (!slug || !number) throw Park.error('NOT_FOUND', 'Некорректный ID главы');
 
       const paramVariants = [
         branchId ? { number: String(number), volume: String(volume || 1), branch_id: String(branchId) } : null,
@@ -241,27 +251,41 @@
         const servers = constRes?.data?.imageServers || [];
         const mainServer = servers.find(s => s.id === 'main' && (s.site_ids || []).includes(1)) || servers[0];
         if (mainServer?.url) {
-          serverUrl = mainServer.url.replace(/\/$/, '');
+          serverUrl = String(mainServer.url).replace(/\/+$/, '');
         }
       } catch (e) {}
 
       const d = chRes.data;
-      const rawPages = d.pages || d.chapter?.pages || [];
-      const baseServer = (d.server || d.attachments?.[0]?.url || serverUrl).replace(/\/$/, '');
+      const rawPages = Array.isArray(d.pages)
+        ? d.pages
+        : Array.isArray(d.chapter?.pages)
+          ? d.chapter.pages
+          : [];
+
+      const baseServer = normalizeUrl(d.server || d.attachments?.[0]?.url || serverUrl, serverUrl);
 
       const pages = rawPages
-        .map(p => {
-          const path = typeof p === 'string' ? p : (p?.url || p?.path || '');
-          if (!path) return null;
-          return {
-            url: path.startsWith('http') ? path : `${baseServer}${path.startsWith('/') ? '' : '/'}${path}`
-          };
+        .map((p, idx) => {
+          const rawPath = typeof p === 'string'
+            ? p
+            : (p?.url || p?.path || p?.src || p?.image || '');
+          const url = normalizeUrl(rawPath, baseServer);
+          if (!url) return null;
+
+          const item = { url };
+          if (typeof p === 'object' && p !== null) {
+            if (typeof p.width === 'number' && p.width > 0) item.width = p.width;
+            if (typeof p.height === 'number' && p.height > 0) item.height = p.height;
+          }
+          item.index = idx;
+          return item;
         })
         .filter(Boolean);
 
       if (!pages.length) {
-        throw Park.error('NOT_FOUND', 'В главе нет страниц (возможно, нужна авторизация или другой branch_id)');
+        throw Park.error('NOT_FOUND', 'В главе нет страниц');
       }
+
       return { pages };
     }
   });
