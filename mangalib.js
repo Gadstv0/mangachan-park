@@ -1,12 +1,12 @@
 (function () {
-  const SITE_URL = 'https://mangalib.org';
-  const API_PRIMARY = 'https://api.cdnlibs.org/api';
-  const API_BACKUP = 'https://api2.mangalib.me/api';
+  const SITE_URL = 'https://' + 'mangalib.org';
+  const API_PRIMARY = 'https://' + 'api.cdnlibs.org/api';
+  const API_BACKUP = 'https://' + 'api2.mangalib.me/api';
 
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.8',
+    version: '0.0.9',
     minAppVersion: '0.13.6',
     type: 'comic',
     category: 'doujin',
@@ -15,8 +15,13 @@
     description: 'Каталог манги с MangaLib',
     homepage: SITE_URL,
     domains: [
-      'mangalib.org', 'mangalib.me', 'api.cdnlibs.org', 'api2.mangalib.me',
-      'cover.imglib.info', 'img3.mixlib.me', 'img2.mixlib.me'
+      'mangalib.org',
+      'mangalib.me',
+      'api.cdnlibs.org',
+      'api2.mangalib.me',
+      'cover.imglib.info',
+      'img3.mixlib.me',
+      'img2.mixlib.me'
     ],
     language: 'ru',
     imageHeaders: {
@@ -35,10 +40,17 @@
       }
       const res = await this.http.get(url, { params, headers });
       if (res && res.ok === false) {
-        throw Park.error('HTTP', 'HTTP {status}', { status: res.status || 0 });
+        throw new Error('HTTP ' + (res.status || 0) + ' on ' + url);
       }
       const raw = res && typeof res.json === 'function' ? await res.json() : res?.body ?? res;
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (typeof raw === 'string') {
+        try {
+          return JSON.parse(raw);
+        } catch (e) {
+          throw new Error('Non-JSON response from ' + url + ': ' + raw.slice(0, 200));
+        }
+      }
+      return raw;
     },
 
     async apiGet(path, params) {
@@ -49,16 +61,16 @@
         'Site-Id': '1',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
       };
-      let lastErr = null;
+      const errors = [];
       for (const base of [API_PRIMARY, API_BACKUP]) {
         try {
           const data = await this.requestJson(base + path, params, headers);
           if (data) return data;
         } catch (e) {
-          lastErr = e;
+          errors.push(base + ': ' + (e?.message || String(e)));
         }
       }
-      throw lastErr || Park.error('NETWORK', 'MangaLib API недоступен');
+      throw new Error(errors.join(' | ') || 'MangaLib API недоступен');
     },
 
     mapItems(list) {
@@ -99,32 +111,77 @@
     },
 
     async detail(id) {
-      const slug = String(id).trim();
-      const [infoRes, chRes] = await Promise.all([
-        this.apiGet(`/manga/${slug}`, { 'fields[]': 'summary' }).catch(() => ({ data: {} })),
-        this.apiGet(`/manga/${slug}/chapters`).catch(() => ({ data: [] }))
-      ]);
+      const rawId = String(id || '').trim();
+      const slug = rawId.split('|')[0];
+      const numericId = (slug.match(/^(\d+)/) || [])[1];
+      const candidates = [slug, numericId].filter(Boolean);
+      const debugErrors = [];
 
-      const data = infoRes?.data || {};
-      const chaptersRaw = Array.isArray(chRes?.data) ? chRes.data : [];
+      let infoData = {};
+      for (const key of candidates) {
+        try {
+          const res = await this.apiGet(`/manga/${encodeURIComponent(key)}`, { 'fields[]': 'summary' });
+          const candidateData = res?.data || res;
+          if (candidateData && (candidateData.id || candidateData.name || candidateData.rus_name)) {
+            infoData = candidateData;
+            break;
+          }
+        } catch (e) {
+          debugErrors.push(`info(${key}): ${e?.message || String(e)}`);
+        }
+      }
+
+      let chaptersRaw = [];
+      for (const key of candidates) {
+        try {
+          const chRes = await this.apiGet(`/manga/${encodeURIComponent(key)}/chapters`);
+          const list = chRes?.data ?? chRes;
+          if (Array.isArray(list) && list.length) {
+            chaptersRaw = list;
+            break;
+          }
+          if (Array.isArray(list?.chapters) && list.chapters.length) {
+            chaptersRaw = list.chapters;
+            break;
+          }
+        } catch (e) {
+          debugErrors.push(`chapters(${key}): ${e?.message || String(e)}`);
+        }
+      }
+
       const chapters = chaptersRaw.map((ch, i) => {
-        const vol = ch.volume ?? 1;
-        const num = ch.number ?? (i + 1);
+        const vol = ch.volume ?? ch.volume_number ?? 1;
+        const num = ch.number ?? ch.chapter_number ?? (i + 1);
         const name = ch.name ? ` - ${ch.name}` : '';
         return {
-          id: `${slug}|${vol}|${num}`,
+          id: `${slug}|${vol}|${num}|${ch.id ?? ''}`,
           title: `Том ${vol} Глава ${num}${name}`.trim(),
           url: `${SITE_URL}/ru/${slug}/read/v${vol}/c${num}`
         };
       });
 
+      if (!infoData.name && !infoData.rus_name && !infoData.eng_name && !chapters.length) {
+        return {
+          id: slug,
+          title: 'ERR detail: ' + slug,
+          subtitle: '',
+          cover: '',
+          url: `${SITE_URL}/ru/manga/${slug}`,
+          description: debugErrors.join('\n') || 'Пустой ответ без деталей ошибки',
+          authors: [],
+          language: 'ru',
+          tags: [],
+          chapters: []
+        };
+      }
+
       return {
         id: slug,
-        title: data.rus_name || data.eng_name || data.name || slug,
-        subtitle: data.eng_name || '',
-        cover: data.cover?.default || data.cover?.thumbnail || '',
+        title: infoData.rus_name || infoData.eng_name || infoData.name || slug,
+        subtitle: infoData.eng_name || '',
+        cover: infoData.cover?.default || infoData.cover?.thumbnail || '',
         url: `${SITE_URL}/ru/manga/${slug}`,
-        description: data.summary || '',
+        description: (infoData.summary || '') + (debugErrors.length ? '\n\n[DEBUG]\n' + debugErrors.join('\n') : ''),
         authors: [],
         language: 'ru',
         tags: [],
@@ -141,8 +198,18 @@
         volume: String(volume || 1)
       });
 
+      let serverUrl = 'https://' + 'img3.mixlib.me';
+      try {
+        const constRes = await this.apiGet('/constants', { 'fields[]': 'imageServers' });
+        const servers = constRes?.data?.imageServers || [];
+        const mainServer = servers.find(s => s.id === 'main' && (s.site_ids || []).includes(1)) || servers[0];
+        if (mainServer?.url) {
+          serverUrl = mainServer.url.replace(/\/$/, '');
+        }
+      } catch (e) {}
+
       const rawPages = chRes?.data?.pages || chRes?.data?.chapter?.pages || [];
-      const baseServer = (chRes?.data?.server || 'https://img3.mixlib.me').replace(/\/$/, '');
+      const baseServer = (chRes?.data?.server || serverUrl).replace(/\/$/, '');
 
       const pages = rawPages
         .map(p => {
@@ -159,3 +226,9 @@
     }
   });
 })();
+
+Park.enableUpdateSubscriptions(Park.__pending, {
+  dimensions: [
+    { key: 'search', label: 'Поиск', hint: 'Введите название манги' }
+  ]
+});
