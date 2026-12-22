@@ -2,7 +2,7 @@
   Park.register({
     key: 'mangalib',
     name: 'MangaLib',
-    version: '0.0.1',
+    version: '0.0.2',
     minAppVersion: '0.9.2',
     type: 'comic',
     category: 'doujin',
@@ -28,8 +28,10 @@
       const text = await this.http.text(url, {
         headers: {
           Accept: 'application/json',
+          Origin: 'https://mangalib.me',
           Referer: 'https://mangalib.me',
-          'Site-Id': '1'
+          'Site-Id': '1',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
         }
       });
       return JSON.parse(text);
