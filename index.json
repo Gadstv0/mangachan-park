@@ -5,7 +5,7 @@
     {
       "key": "mangalib",
       "name": "MangaLib",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "minAppVersion": "0.13.6",
       "type": "comic",
       "category": "doujin",
