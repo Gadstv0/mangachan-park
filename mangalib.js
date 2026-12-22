@@ -1,0 +1,127 @@
+(function () {
+  Park.register({
+    key: 'mangalib',
+    name: 'MangaLib',
+    version: '0.0.1',
+    minAppVersion: '0.9.2',
+    type: 'comic',
+    category: 'doujin',
+    color: '#E65100',
+    icon: 'https://mangalib.me',
+    description: 'Каталог манги с mangalib.me',
+    homepage: 'https://mangalib.me',
+    domains: ['mangalib.me', 'api.cdnlibs.org', 'cover.imglib.info', 'img3.mixlib.me', 'img2.mixlib.me'],
+    language: 'ru',
+    imageHeaders: {
+      Referer: 'https://mangalib.me',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+    },
+    defaultFeed: 'popular',
+    feeds: [
+      { key: 'popular', label: 'Популярное' },
+      { key: 'latest', label: 'Новинки' }
+    ],
+
+    apiBase: 'https://cdnlibs.org',
+
+    async fetchJson(url) {
+      const text = await this.http.text(url, {
+        headers: {
+          Accept: 'application/json',
+          Referer: 'https://mangalib.me',
+          'Site-Id': '1'
+        }
+      });
+      return JSON.parse(text);
+    },
+
+    mapItems(list) {
+      return (list || []).map(item => ({
+        id: String(item.slug_url || item.id),
+        title: item.rus_name || item.eng_name || item.name || 'Без названия',
+        cover: item.cover?.default || item.cover?.thumbnail || '',
+        url: `${this.homepage}/ru/manga/${item.slug_url || item.id}`,
+        language: 'ru'
+      }));
+    },
+
+    async feed(key, req) {
+      const page = Math.max(1, Number(req.page) || 1);
+      const sort = key === 'latest' ? 'created_at' : 'views';
+      const json = await this.fetchJson(`${this.apiBase}/manga?page=${page}&sort_by=${sort}&site_id[]=1`);
+      const items = this.mapItems(json.data);
+      const hasNext = Boolean(json.links?.next);
+      return { items, page, hasNext };
+    },
+
+    async search(req) {
+      const page = Math.max(1, Number(req.page) || 1);
+      const keyword = String(req.keyword || '').trim();
+      if (!keyword) return this.feed('popular', req);
+
+      const json = await this.fetchJson(`${this.apiBase}/manga?page=${page}&q=${encodeURIComponent(keyword)}&site_id[]=1`);
+      const items = this.mapItems(json.data);
+      const hasNext = Boolean(json.links?.next);
+      return { items, page, hasNext };
+    },
+
+    async detail(id) {
+      const [infoRes, chRes] = await Promise.all([
+        this.fetchJson(`${this.apiBase}/manga/${id}?fields[]=summary&fields[]=tags&fields[]=genres&fields[]=authors`),
+        this.fetchJson(`${this.apiBase}/manga/${id}/chapters`)
+      ]);
+
+      const data = infoRes.data || {};
+      const title = data.rus_name || data.eng_name || data.name || String(id);
+      const cover = data.cover?.default || data.cover?.thumbnail || '';
+      const description = data.summary || '';
+
+      const authors = (data.authors || []).map(a => a.name).filter(Boolean);
+      const tagList = [...(data.genres || []), ...(data.tags || [])]
+        .map(t => t.name)
+        .filter(Boolean)
+        .map(name => ({ name, keyword: name }));
+
+      const chapters = (chRes.data || []).map(ch => {
+        const vol = ch.volume ? `Том ${ch.volume} ` : '';
+        const num = ch.number ? `Глава ${ch.number}` : '';
+        const name = ch.name ? ` - ${ch.name}` : '';
+        return {
+          id: `${id}|${ch.volume || 1}|${ch.number}`,
+          title: `${vol}${num}${name}`.trim() || 'Глава',
+          url: `${this.homepage}/ru/${id}/read/v${ch.volume || 1}/c${ch.number}`
+        };
+      });
+
+      return {
+        id: String(id),
+        title,
+        cover,
+        url: `${this.homepage}/ru/manga/${id}`,
+        description,
+        authors,
+        language: 'ru',
+        tags: tagList.length ? [{ namespace: 'tag', label: 'Теги и жанры', tags: tagList }] : [],
+        chapters
+      };
+    },
+
+    async chapter(id) {
+      const [slug, volume, number] = String(id).split('|');
+      const [constRes, chRes] = await Promise.all([
+        this.fetchJson(`${this.apiBase}/constants?fields[]=imageServers`),
+        this.fetchJson(`${this.apiBase}/manga/${slug}/chapter?number=${number}&volume=${volume}`)
+      ]);
+
+      const servers = constRes.data?.imageServers || [];
+      const mainServer = servers.find(s => s.id === 'main' && (s.site_ids || []).includes(1)) || servers[0];
+      const serverUrl = (mainServer?.url || 'https://mixlib.me').replace(/\/$/, '');
+
+      const pages = (chRes.data?.pages || []).map(p => ({
+        url: p.url.startsWith('http') ? p.url : `${serverUrl}${p.url}`
+      }));
+
+      return { pages };
+    }
+  });
+})();
